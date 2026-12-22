@@ -1,0 +1,12 @@
+{
+    "default": "approve",
+    "tools": {
+        "convert_temperature": "allow",
+        "count_words": "allow",
+        "fetch_url": "approve",
+        "make_payment": "deny",
+        "read_any_file": "deny",
+        "run_shell_command": "deny",
+        "send_*": "deny"
+    }
+}

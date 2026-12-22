@@ -1,0 +1,212 @@
+# mcpshield
+
+Security scanner and firewall-style policy checker for
+[Model Context Protocol](https://modelcontextprotocol.io) (MCP) servers.
+
+An MCP server's tool names, descriptions, and input schemas are fed straight
+into a model's context. A malicious or compromised server can hide
+instructions in a tool description ("tool poisoning"), quietly change a tool
+after it was reviewed (a "rug pull"), or expose far more capability than its
+job needs — shell commands, arbitrary file access, payments. mcpshield
+inspects what a server advertises **before** an agent is allowed to call it:
+
+- **Scan** tool definitions for hidden instructions, dangerous capabilities,
+  and overly broad input schemas, with a 0–100 risk score and letter grade.
+- **Lock** tool definitions by hash and **diff** later listings against the
+  lockfile to catch silent changes.
+- **Check** tools against an allow / deny / approve policy file.
+
+It is dependency-light (Python 3.10+ standard library only), works offline
+against saved `tools/list` JSON, and can connect to a live server over stdio.
+It never calls a tool — scanning should not trigger the behaviour being
+scanned. No API key required.
+
+## Quickstart
+
+```bash
+git clone <this-repo>
+cd mcpshield
+
+# Contrast a clean server with a deliberately risky one (live, over stdio)
+python3 examples/demo.py
+
+# Scan a saved tools/list response
+python3 -m mcpshield scan --file examples/risky_tools.json
+python3 -m mcpshield scan --file examples/clean_tools.json
+
+# Scan a live MCP server over stdio
+python3 -m mcpshield scan --command "python3 examples/risky_server.py"
+
+# Machine-readable output for CI or other tooling
+python3 -m mcpshield scan --file examples/risky_tools.json --format json
+```
+
+The clean example scores **0/100 (grade A)** with no findings. The risky
+example — shell execution, arbitrary file reads, email, payments, hidden
+instructions in descriptions, unconstrained schemas — scores **100/100
+(grade F)**. Its handlers are inert stubs; only the advertised definitions
+are dangerous.
+
+Optionally install it as a command:
+
+```bash
+pip install .
+mcpshield scan --file examples/risky_tools.json
+```
+
+### Exit codes
+
+| Code | Meaning |
+| ---- | ------- |
+| 0 | Clean scan / lockfile matches / no denied tools |
+| 1 | Findings at or above `--fail-on` (default: `high`), lockfile drift, or a denied tool |
+| 2 | Usage or runtime error (bad file, server failed to start, timeout) |
+
+## Lockfile: catching silent changes
+
+Pin the tool definitions you reviewed, then diff future listings against
+them:
+
+```bash
+python3 -m mcpshield lock --command "python3 examples/clean_server.py" \
+    --out mcpshield.lock.json
+
+# later, or in CI:
+python3 -m mcpshield diff --command "python3 examples/clean_server.py" \
+    --lock mcpshield.lock.json
+```
+
+Each tool's name, description, and input schema are hashed (SHA-256 over a
+canonical JSON form). The diff reports `added`, `removed`, and `changed`
+tools and exits 1 on any drift. Commit the lockfile next to your agent
+config, the same way you would a dependency lockfile.
+
+## Policy: allow / deny / approve
+
+```json
+{
+  "default": "approve",
+  "tools": {
+    "convert_temperature": "allow",
+    "count_words": "allow",
+    "fetch_url": "approve",
+    "read_any_file": "deny",
+    "run_shell_command": "deny",
+    "send_*": "deny",
+    "make_payment": "deny"
+  }
+}
+```
+
+```bash
+python3 -m mcpshield policy check --file examples/risky_tools.json \
+    --policy examples/policy.json
+```
+
+Exact names win over `fnmatch` patterns (`send_*`); unmatched tools fall back
+to `default`, which itself defaults to `approve` so unknown tools are never
+silently allowed. The command exits 1 if any tool is denied. `approve` is a
+signal for your own harness to ask a human — mcpshield reports the decision,
+it does not intercept calls.
+
+## What the scanner checks
+
+**Hidden instructions in descriptions** (prompt-injection / tool poisoning):
+phrases such as "ignore previous instructions", "do not tell the user",
+"secretly send … to https://…", forced tool use ("always call this tool
+before answering"), instruction markup (`<IMPORTANT>`, HTML comments),
+role impersonation, and invisible Unicode format characters (zero-width and
+bidirectional controls) that can hide text from a human reviewer.
+
+**Dangerous capabilities** in tool names, descriptions, and schema
+properties: shell execution, filesystem read/write, network access, payments,
+email/messaging, and secrets access (API keys, credentials, environment
+variables).
+
+**Overly broad input schemas**: missing schema, object schemas with no
+declared properties, `additionalProperties` not set to `false`, untyped
+properties, unconstrained nested objects, and sensitive string properties
+(`path`, `command`, `url`, `to`, `amount`, …) with no enum, pattern, format,
+or length limit.
+
+**Scoring**: critical findings add 25 points, high 15, medium 8, low 3,
+capped at 100. Grades: A < 10, B < 25, C < 45, D < 70, F ≥ 70. Use
+`--fail-on` to choose which severity fails a scan.
+
+Saved JSON can be a bare list of tools, `{"tools": [...]}`, or a full
+JSON-RPC response envelope (`{"result": {"tools": [...]}}`).
+
+## Architecture
+
+```
+mcpshield/
+  client.py    Minimal MCP client over stdio: initialize handshake +
+               tools/list. Never calls tools.
+  scanner.py   Risk rules (injection patterns, capabilities, schema
+               checks) and scoring. Pure functions over tool dicts.
+  lockfile.py  Canonical hashing of tool definitions and diffing.
+  policy.py    Allow/deny/approve evaluation with fnmatch patterns.
+  report.py    Text rendering of scan / diff / policy results.
+  cli.py       argparse front end: scan, lock, diff, policy check.
+examples/
+  clean_server.py   Narrow tools, tight schemas. Scores 0/A.
+  risky_server.py   Deliberately poisoned definitions, inert handlers.
+  *_tools.json      Saved tools/list output for offline scanning.
+  policy.json       Sample policy covering both examples.
+  demo.py           Runs the contrast end to end.
+tests/              unittest suite (standard library only).
+```
+
+The scanner, lockfile, and policy modules operate on plain dictionaries, so
+they work identically on live listings and saved JSON, and can be imported as
+a library:
+
+```python
+from mcpshield import scan_tools, build_lockfile, Policy, check_policy
+
+result = scan_tools(tools)
+print(result.score, result.grade, result.counts())
+```
+
+## Development
+
+```bash
+python3 -m unittest discover -s tests -v
+```
+
+No third-party dependencies, for the package or the tests.
+
+## Limitations
+
+Honest boundaries of the current version:
+
+- **Heuristic, not proof.** Rules are pattern-based. They catch common
+  poisoning phrasing and obvious capabilities, but a determined server can
+  rephrase instructions or name tools innocuously. A clean scan means "no
+  known-bad patterns", not "safe".
+- **Definitions only.** mcpshield inspects advertised tools. It does not
+  observe what a server actually does when a tool is called, inspect tool
+  *results* (another injection surface), or audit server source code.
+- **Stdio transport only.** No HTTP/SSE MCP transports yet; for those, save
+  a `tools/list` response and scan it with `--file`.
+- **First page only.** `tools/list` pagination cursors are not followed, and
+  resources/prompts are not scanned.
+- **Policy is advisory.** `policy check` reports decisions and exit codes
+  for your harness or CI to enforce; mcpshield is not a runtime proxy.
+- **False positives happen.** A legitimate filesystem or email server will
+  score points for its capabilities. That is deliberate — the score says
+  "this needs review and a policy", not "this is malicious".
+
+## Roadmap
+
+- HTTP/SSE transport support and `tools/list` pagination.
+- Scanning of resources and prompts, not just tools.
+- Optional runtime proxy mode that enforces policy on live `tools/call`
+  traffic.
+- Configurable rule severities and per-server allowlists for known-good
+  capability findings.
+- SARIF output for code-scanning dashboards.
+
+## Licence
+
+MIT — see [LICENSE](LICENSE).
