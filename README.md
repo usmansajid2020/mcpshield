@@ -39,6 +39,10 @@ python3 -m mcpshield scan --command "python3 examples/risky_server.py"
 
 # Machine-readable output for CI or other tooling
 python3 -m mcpshield scan --file examples/risky_tools.json --format json
+
+# SARIF for code-scanning dashboards (GitHub code scanning and similar)
+python3 -m mcpshield scan --file examples/risky_tools.json --format sarif \
+    > mcpshield.sarif
 ```
 
 The clean example scores **0/100 (grade A)** with no findings. The risky
@@ -136,6 +140,19 @@ capped at 100. Grades: A < 10, B < 25, C < 45, D < 70, F ≥ 70. Use
 Saved JSON can be a bare list of tools, `{"tools": [...]}`, or a full
 JSON-RPC response envelope (`{"result": {"tools": [...]}}`).
 
+### SARIF output
+
+`scan --format sarif` writes a SARIF 2.1.0 log: one rule per mcpshield rule
+id, one result per finding, critical/high mapped to `error`, medium to
+`warning`, low to `note`, with a stable fingerprint per finding so a
+dashboard can tell persisting findings from new ones. Upload it with your
+CI provider's SARIF step (for example `github/codeql-action/upload-sarif`)
+to see findings in the code-scanning tab. The exit code still follows
+`--fail-on`, so a scan that should only report can pass `--fail-on never`.
+For a live `--command` scan there is no file to point at, so results use a
+synthetic `tools/list` artifact location and carry the tool name as a
+logical location.
+
 ## Architecture
 
 ```
@@ -147,6 +164,7 @@ mcpshield/
   lockfile.py  Canonical hashing of tool definitions and diffing.
   policy.py    Allow/deny/approve evaluation with fnmatch patterns.
   report.py    Text rendering of scan / diff / policy results.
+  sarif.py     SARIF 2.1.0 rendering of scan results for code scanning.
   cli.py       argparse front end: scan, lock, diff, policy check.
 examples/
   clean_server.py   Narrow tools, tight schemas. Scores 0/A.
@@ -162,7 +180,7 @@ they work identically on live listings and saved JSON, and can be imported as
 a library:
 
 ```python
-from mcpshield import scan_tools, build_lockfile, Policy, check_policy
+from mcpshield import scan_tools, build_lockfile, Policy, check_policy, to_sarif
 
 result = scan_tools(tools)
 print(result.score, result.grade, result.counts())
@@ -205,7 +223,6 @@ Honest boundaries of the current version:
   traffic.
 - Configurable rule severities and per-server allowlists for known-good
   capability findings.
-- SARIF output for code-scanning dashboards.
 
 ## Licence
 
