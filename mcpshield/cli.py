@@ -17,6 +17,7 @@ from .client import MCPClientError, fetch_tools
 from .lockfile import build_lockfile, diff_lockfile, load_lockfile
 from .policy import Policy, check_policy
 from .report import render_diff, render_policy, render_scan
+from .sarif import to_sarif
 from .scanner import SEVERITY_ORDER, extract_tools, scan_tools
 
 DEFAULT_LOCKFILE = "mcpshield.lock.json"
@@ -40,9 +41,12 @@ def _add_source_args(parser: argparse.ArgumentParser) -> None:
     )
 
 
-def _add_format_arg(parser: argparse.ArgumentParser) -> None:
+def _add_format_arg(
+    parser: argparse.ArgumentParser,
+    choices: tuple[str, ...] = ("text", "json"),
+) -> None:
     parser.add_argument(
-        "--format", choices=("text", "json"), default="text",
+        "--format", choices=choices, default="text",
         help="output format (default: text)",
     )
 
@@ -58,7 +62,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     scan = sub.add_parser("scan", help="scan tool definitions for risk")
     _add_source_args(scan)
-    _add_format_arg(scan)
+    _add_format_arg(scan, choices=("text", "json", "sarif"))
     scan.add_argument(
         "--fail-on", choices=("critical", "high", "medium", "low", "never"),
         default="high",
@@ -112,7 +116,13 @@ def _emit(payload: dict[str, Any], text: str, fmt: str) -> None:
 def _cmd_scan(args: argparse.Namespace) -> int:
     tools, source = _get_tools(args)
     result = scan_tools(tools)
-    _emit(result.to_dict(), render_scan(result, source), args.format)
+    if args.format == "sarif":
+        # Only a file source is a real artifact location; a stdio command
+        # is not a path, so let to_sarif fall back to "tools/list".
+        print(json.dumps(to_sarif(result, source if args.file else ""),
+                         indent=2))
+    else:
+        _emit(result.to_dict(), render_scan(result, source), args.format)
     if args.fail_on == "never":
         return 0
     threshold = SEVERITY_ORDER[args.fail_on]
