@@ -14,7 +14,8 @@ inspects what a server advertises **before** an agent is allowed to call it:
   and overly broad input schemas, with a 0–100 risk score and letter grade.
 - **Lock** tool definitions by hash and **diff** later listings against the
   lockfile to catch silent changes.
-- **Check** tools against an allow / deny / approve policy file.
+- **Check** tools against an allow / deny / approve policy file, or start
+  from a built-in **preset** (strict / balanced / permissive).
 
 It is dependency-light (Python 3.10+ standard library only), works offline
 against saved `tools/list` JSON, and can connect to a live server over stdio.
@@ -111,7 +112,56 @@ Exact names win over `fnmatch` patterns (`send_*`); unmatched tools fall back
 to `default`, which itself defaults to `approve` so unknown tools are never
 silently allowed. The command exits 1 if any tool is denied. `approve` is a
 signal for your own harness to ask a human — mcpshield reports the decision,
-it does not intercept calls.
+it does not intercept calls. Unknown top-level keys are rejected, so a typo
+fails loudly instead of silently weakening the policy.
+
+### Policy presets
+
+Starting from a blank policy means guessing every tool name a server might
+advertise. Three presets cover the common postures, based on tool-name
+conventions (read-only names such as `get_*` / `list_*` versus side-effect
+names such as `send_*` / `delete_*`):
+
+| Preset | Unknown tools | Read-only names | Writes / sends | Shell, payments, secrets |
+| ------ | ------------- | --------------- | -------------- | ------------------------ |
+| `strict` | deny | approve | deny | deny |
+| `balanced` | approve | allow | approve | deny |
+| `permissive` | allow | allow | approve | deny |
+
+`permissive` is for local development only. In every preset, pure
+computation names (`convert_*`, `count_*`, `calculate_*`, …) are allowed,
+and deny rules are ordered before broader read-only rules, so `get_secret`
+is denied rather than approved by `get_*`.
+
+```bash
+python3 -m mcpshield policy presets                  # list them
+python3 -m mcpshield policy check --file examples/risky_tools.json \
+    --preset balanced                                # check without a file
+python3 -m mcpshield policy show --preset strict     # print as policy JSON
+python3 -m mcpshield policy init --preset strict --out policy.json
+```
+
+`policy init` refuses to overwrite an existing file unless you pass
+`--force`. Ready-made copies live in `examples/policy-strict.json` and
+`examples/policy-balanced.json`.
+
+A policy file can also layer overrides on a preset with `extends`
+(see `examples/policy-custom.json`):
+
+```json
+{
+  "extends": "balanced",
+  "tools": {"send_email": "deny", "get_weather": "allow"}
+}
+```
+
+The preset's rules come first, `tools` entries override individual rules,
+and `default` overrides the preset default when present.
+
+Presets match **names only**. A server that calls a dangerous tool
+`get_report` will pass any of them, so review the preset against the tools
+your server actually advertises (`scan` shows them) and pin exact names for
+anything sensitive.
 
 ## What the scanner checks
 
@@ -163,6 +213,7 @@ mcpshield/
                checks) and scoring. Pure functions over tool dicts.
   lockfile.py  Canonical hashing of tool definitions and diffing.
   policy.py    Allow/deny/approve evaluation with fnmatch patterns.
+  presets.py   Strict / balanced / permissive policy presets.
   report.py    Text rendering of scan / diff / policy results.
   sarif.py     SARIF 2.1.0 rendering of scan results for code scanning.
   cli.py       argparse front end: scan, lock, diff, policy check.
@@ -171,6 +222,10 @@ examples/
   risky_server.py   Deliberately poisoned definitions, inert handlers.
   *_tools.json      Saved tools/list output for offline scanning.
   policy.json       Sample policy covering both examples.
+  policy-strict.json / policy-balanced.json
+                    The presets as editable policy files.
+  policy-custom.json
+                    A policy extending the balanced preset.
   demo.py           Runs the contrast end to end.
 tests/              unittest suite (standard library only).
 ```
@@ -180,7 +235,7 @@ they work identically on live listings and saved JSON, and can be imported as
 a library:
 
 ```python
-from mcpshield import scan_tools, build_lockfile, Policy, check_policy, to_sarif
+from mcpshield import scan_tools, build_lockfile, Policy, check_policy, get_preset, to_sarif
 
 result = scan_tools(tools)
 print(result.score, result.grade, result.counts())
@@ -209,6 +264,9 @@ Honest boundaries of the current version:
   a `tools/list` response and scan it with `--file`.
 - **First page only.** `tools/list` pagination cursors are not followed, and
   resources/prompts are not scanned.
+- **Presets match names only.** They encode naming conventions, not
+  behaviour; a misleadingly named tool evades them. Review against the
+  scanned tool list and pin exact names.
 - **Policy is advisory.** `policy check` reports decisions and exit codes
   for your harness or CI to enforce; mcpshield is not a runtime proxy.
 - **False positives happen.** A legitimate filesystem or email server will

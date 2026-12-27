@@ -76,8 +76,11 @@ def render_diff(diff: LockfileDiff) -> str:
     return "\n".join(lines)
 
 
-def render_policy(result: PolicyResult) -> str:
-    lines = ["mcpshield policy check"]
+def render_policy(result: PolicyResult, source: str = "") -> str:
+    header = "mcpshield policy check"
+    if source:
+        header += f" ({source})"
+    lines = [header]
     for entry in result.decisions:
         lines.append(
             f"  {entry['decision']:8} {entry['tool']}  (rule: {entry['matched']})"

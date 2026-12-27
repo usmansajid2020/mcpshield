@@ -1,0 +1,9 @@
+{
+  "name": "team-policy",
+  "description": "Balanced preset with local overrides: email is denied outright and the weather lookup is pre-approved.",
+  "extends": "balanced",
+  "tools": {
+    "send_email": "deny",
+    "get_weather": "allow"
+  }
+}
