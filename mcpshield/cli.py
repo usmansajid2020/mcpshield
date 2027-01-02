@@ -1,7 +1,8 @@
 """Command line interface.
 
 Exit codes: 0 = clean / allowed, 1 = findings at or above the --fail-on
-threshold, lockfile drift, or denied tools, 2 = usage or runtime error.
+threshold (new findings only, with --baseline), lockfile drift, or
+denied tools, 2 = usage or runtime error.
 """
 
 from __future__ import annotations
@@ -13,15 +14,17 @@ from pathlib import Path
 from typing import Any
 
 from . import __version__
+from .baseline import build_baseline, diff_baseline, load_baseline
 from .client import MCPClientError, fetch_tools
 from .lockfile import build_lockfile, diff_lockfile, load_lockfile
 from .policy import Policy, check_policy
 from .presets import PRESET_NAMES, get_preset, list_presets
-from .report import render_diff, render_policy, render_scan
+from .report import render_baseline, render_diff, render_policy, render_scan
 from .sarif import to_sarif
 from .scanner import SEVERITY_ORDER, extract_tools, scan_tools
 
 DEFAULT_LOCKFILE = "mcpshield.lock.json"
+DEFAULT_BASELINE = "mcpshield.baseline.json"
 
 
 def _add_source_args(parser: argparse.ArgumentParser) -> None:
@@ -68,8 +71,23 @@ def build_parser() -> argparse.ArgumentParser:
         "--fail-on", choices=("critical", "high", "medium", "low", "never"),
         default="high",
         help="exit 1 when a finding at or above this severity exists "
-             "(default: high)",
+             "(default: high); with --baseline, only new findings count",
     )
+    scan.add_argument(
+        "--baseline", metavar="PATH",
+        help="baseline of accepted findings (see 'mcpshield baseline'); "
+             "only findings not in it are reported as new and can fail "
+             "the scan",
+    )
+
+    baseline = sub.add_parser(
+        "baseline",
+        help="write the current findings as an accepted-findings baseline")
+    _add_source_args(baseline)
+    baseline.add_argument("--out", default=DEFAULT_BASELINE,
+                          help=f"baseline path (default: {DEFAULT_BASELINE})")
+    baseline.add_argument("--force", action="store_true",
+                          help="overwrite --out if it already exists")
 
     lock = sub.add_parser("lock", help="write a tool-definition lockfile")
     _add_source_args(lock)
@@ -140,7 +158,25 @@ def _emit(payload: dict[str, Any], text: str, fmt: str) -> None:
 def _cmd_scan(args: argparse.Namespace) -> int:
     tools, source = _get_tools(args)
     result = scan_tools(tools)
-    if args.format == "sarif":
+    findings = result.findings
+    if args.baseline:
+        diff = diff_baseline(result, load_baseline(_load_json(args.baseline)))
+        findings = diff.new
+        if args.format == "sarif":
+            # Report only what is new; known findings are already tracked
+            # in the baseline, and re-uploading them reopens the noise the
+            # baseline exists to silence.
+            new_only = type(result)(tool_count=result.tool_count,
+                                    findings=diff.new)
+            print(json.dumps(
+                to_sarif(new_only, source if args.file else ""), indent=2))
+        elif args.format == "json":
+            payload = result.to_dict()
+            payload["baseline"] = {"path": args.baseline, **diff.to_dict()}
+            print(json.dumps(payload, indent=2))
+        else:
+            print(render_baseline(diff, source))
+    elif args.format == "sarif":
         # Only a file source is a real artifact location; a stdio command
         # is not a path, so let to_sarif fall back to "tools/list".
         print(json.dumps(to_sarif(result, source if args.file else ""),
@@ -151,8 +187,32 @@ def _cmd_scan(args: argparse.Namespace) -> int:
         return 0
     threshold = SEVERITY_ORDER[args.fail_on]
     return 1 if any(
-        SEVERITY_ORDER[f.severity] <= threshold for f in result.findings
+        SEVERITY_ORDER[f.severity] <= threshold for f in findings
     ) else 0
+
+
+def _cmd_baseline(args: argparse.Namespace) -> int:
+    out = Path(args.out)
+    if out.exists() and not args.force:
+        raise ValueError(
+            f"{args.out} already exists; review the current findings, "
+            "then pass --force to replace the baseline")
+    tools, _ = _get_tools(args)
+    result = scan_tools(tools)
+    try:
+        out.write_text(
+            json.dumps(build_baseline(result), indent=2) + "\n",
+            encoding="utf-8",
+        )
+    except OSError as exc:
+        raise ValueError(f"cannot write {args.out}: {exc}") from exc
+    print(f"Wrote {args.out} with {len(result.findings)} accepted "
+          f"finding(s) from {result.tool_count} tool(s) "
+          f"(risk {result.score}/100, grade {result.grade}).")
+    print("Review every finding in it before committing: the baseline "
+          "records what you accepted, and 'scan --baseline' will only "
+          "fail on findings that are not in it.")
+    return 0
 
 
 def _cmd_lock(args: argparse.Namespace) -> int:
@@ -230,6 +290,7 @@ _POLICY_COMMANDS = {
 
 _COMMANDS = {
     "scan": _cmd_scan,
+    "baseline": _cmd_baseline,
     "lock": _cmd_lock,
     "diff": _cmd_diff,
 }

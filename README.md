@@ -16,6 +16,8 @@ inspects what a server advertises **before** an agent is allowed to call it:
   lockfile to catch silent changes.
 - **Check** tools against an allow / deny / approve policy file, or start
   from a built-in **preset** (strict / balanced / permissive).
+- **Baseline** accepted findings so CI fails only on *new* ones, instead
+  of blocking every build on findings you have already reviewed.
 
 It is dependency-light (Python 3.10+ standard library only), works offline
 against saved `tools/list` JSON, and can connect to a live server over stdio.
@@ -64,7 +66,7 @@ mcpshield scan --file examples/risky_tools.json
 | Code | Meaning |
 | ---- | ------- |
 | 0 | Clean scan / lockfile matches / no denied tools |
-| 1 | Findings at or above `--fail-on` (default: `high`), lockfile drift, or a denied tool |
+| 1 | Findings at or above `--fail-on` (default: `high`; new findings only with `--baseline`), lockfile drift, or a denied tool |
 | 2 | Usage or runtime error (bad file, server failed to start, timeout) |
 
 ## Lockfile: catching silent changes
@@ -85,6 +87,43 @@ Each tool's name, description, and input schema are hashed (SHA-256 over a
 canonical JSON form). The diff reports `added`, `removed`, and `changed`
 tools and exits 1 on any drift. Commit the lockfile next to your agent
 config, the same way you would a dependency lockfile.
+
+
+## Baseline: fail only on new findings
+
+A legitimate filesystem or email server scores points for its capabilities.
+Blocking CI on findings you have already reviewed just trains people to
+ignore or disable the scan. Record them once as a baseline, commit it, and
+fail only when something new appears:
+
+```bash
+# Review the findings first, then record them as accepted
+python3 -m mcpshield scan --file tools.json
+python3 -m mcpshield baseline --file tools.json --out mcpshield.baseline.json
+
+# In CI: exit 1 only on findings that are not in the baseline
+python3 -m mcpshield scan --file tools.json --baseline mcpshield.baseline.json
+```
+
+The baseline report splits findings into **new**, **known** (in the
+baseline) and **resolved** (in the baseline but no longer found — prune
+them by regenerating with `baseline --force`). `--fail-on` applies to new
+findings only. JSON output gains a `baseline` section with all three lists;
+SARIF output contains only the new findings, so a code-scanning dashboard
+is not re-flooded with accepted ones.
+
+A finding's identity is a fingerprint over its tool, rule, severity and
+evidence, so rewording a flagged description re-flags it as new — the text
+you accepted is what was reviewed. Hand-edited baselines are detected by
+fingerprint mismatch and rejected. `baseline` refuses to overwrite an
+existing file without `--force`, for the same reason `policy init` does:
+replacing the record of what you accepted should be deliberate.
+
+A baseline is an acceptance record, not a fix. Review every finding before
+committing it, and treat growth in the baseline the way you would growth in
+a lint-suppression file. `examples/risky_baseline.json` is the baseline for
+the risky example, so `scan --file examples/risky_tools.json --baseline
+examples/risky_baseline.json` passes while the plain scan fails.
 
 ## Policy: allow / deny / approve
 
@@ -214,9 +253,10 @@ mcpshield/
   lockfile.py  Canonical hashing of tool definitions and diffing.
   policy.py    Allow/deny/approve evaluation with fnmatch patterns.
   presets.py   Strict / balanced / permissive policy presets.
-  report.py    Text rendering of scan / diff / policy results.
+  baseline.py  Accepted-findings baselines and new/known/resolved diffing.
+  report.py    Text rendering of scan / diff / policy / baseline results.
   sarif.py     SARIF 2.1.0 rendering of scan results for code scanning.
-  cli.py       argparse front end: scan, lock, diff, policy check.
+  cli.py       argparse front end: scan, baseline, lock, diff, policy.
 examples/
   clean_server.py   Narrow tools, tight schemas. Scores 0/A.
   risky_server.py   Deliberately poisoned definitions, inert handlers.
@@ -226,6 +266,8 @@ examples/
                     The presets as editable policy files.
   policy-custom.json
                     A policy extending the balanced preset.
+  risky_baseline.json
+                    The risky example's findings as an accepted baseline.
   demo.py           Runs the contrast end to end.
 tests/              unittest suite (standard library only).
 ```
@@ -236,6 +278,7 @@ a library:
 
 ```python
 from mcpshield import scan_tools, build_lockfile, Policy, check_policy, get_preset, to_sarif
+from mcpshield import build_baseline, load_baseline, diff_baseline
 
 result = scan_tools(tools)
 print(result.score, result.grade, result.counts())

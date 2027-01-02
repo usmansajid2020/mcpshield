@@ -1,7 +1,8 @@
-"""Human-readable rendering of scan, diff and policy results."""
+"""Human-readable rendering of scan, diff, policy and baseline results."""
 
 from __future__ import annotations
 
+from .baseline import BaselineDiff
 from .lockfile import LockfileDiff
 from .policy import PolicyResult
 from .scanner import ScanResult
@@ -89,4 +90,41 @@ def render_policy(result: PolicyResult, source: str = "") -> str:
         lines.append(f"\nDenied tools present: {', '.join(result.denied)}")
     else:
         lines.append("\nNo denied tools.")
+    return "\n".join(lines)
+
+
+def _finding_lines(findings) -> list[str]:
+    lines = []
+    for finding in findings:
+        lines.append(
+            f"  {_SEVERITY_LABEL[finding.severity]} "
+            f"[{finding.tool}] {finding.rule}: {finding.message}"
+        )
+        if finding.evidence:
+            lines.append(f"           evidence: {finding.evidence}")
+    return lines
+
+
+def render_baseline(diff: BaselineDiff, source: str = "") -> str:
+    """Render a scan compared against a baseline."""
+    header = "mcpshield scan (baseline)"
+    if source:
+        header += f" — {source}"
+    lines = [
+        header,
+        f"New findings: {len(diff.new)}   "
+        f"Known (in baseline): {len(diff.known)}   "
+        f"Resolved: {len(diff.resolved)}",
+    ]
+    if diff.new:
+        lines.append("\nNEW findings (not in baseline):")
+        lines.extend(_finding_lines(diff.new))
+    else:
+        lines.append("\nNo new findings. Everything found is in the baseline.")
+    if diff.resolved:
+        lines.append(
+            "\nResolved since the baseline was written "
+            "(prune them by regenerating it):"
+        )
+        lines.extend(_finding_lines(diff.resolved))
     return "\n".join(lines)
